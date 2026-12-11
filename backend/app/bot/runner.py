@@ -13,6 +13,7 @@ from uuid import uuid4
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, ErrorEvent, Message
 
@@ -1164,6 +1165,18 @@ async def on_details(callback: CallbackQuery):
     await callback.answer()
 
 
+async def answer_activity_callback(callback: CallbackQuery, text: str, *, show_alert: bool = False) -> None:
+    try:
+        await callback.answer(text, show_alert=show_alert)
+    except TelegramBadRequest as exc:
+        error = exc.message.lower()
+        if "query is too old" not in error and "query id is invalid" not in error:
+            raise
+        # A stale acknowledgement must not turn a saved action into a command error
+        # or prevent its Telegram card from being refreshed.
+        logger.warning("Activity callback acknowledgement expired: data=%s", callback.data)
+
+
 @dp.callback_query(F.data.startswith("take:"))
 async def on_take(callback: CallbackQuery, bot: Bot):
     notification_id = int(callback.data.split(":", 1)[1])
@@ -1171,10 +1184,11 @@ async def on_take(callback: CallbackQuery, bot: Bot):
     with SessionLocal() as db:
         app_user = get_or_sync_user(db, str(user.id), user.username, telegram_user_full_name(user))
         if not app_user or not app_user.is_active or app_user.role not in {ROLE_ADMIN, ROLE_CHECKER}:
-            await callback.answer("Нет доступа", show_alert=True)
+            await answer_activity_callback(callback, "Нет доступа", show_alert=True)
             return
 
         ok, message, notif = take_notification(db, notification_id, app_user.telegram_id, user_display(app_user))
+        await answer_activity_callback(callback, message, show_alert=not ok)
         if ok and notif:
             fresh = get_notification(db, notification_id)
             if fresh and callback.message:
@@ -1184,7 +1198,6 @@ async def on_take(callback: CallbackQuery, bot: Bot):
                 db.refresh(fresh)
             if fresh:
                 await edit_saved_notification_message(bot, fresh)
-    await callback.answer(message, show_alert=not ok)
 
 
 @dp.callback_query(F.data.startswith("check:"))
@@ -1194,10 +1207,11 @@ async def on_check(callback: CallbackQuery, bot: Bot):
     with SessionLocal() as db:
         app_user = get_or_sync_user(db, str(user.id), user.username, telegram_user_full_name(user))
         if not app_user or not app_user.is_active or app_user.role not in {ROLE_ADMIN, ROLE_CHECKER}:
-            await callback.answer("Нет доступа", show_alert=True)
+            await answer_activity_callback(callback, "Нет доступа", show_alert=True)
             return
 
         ok, message, notif = check_notification(db, notification_id, app_user.telegram_id, user_display(app_user), is_admin=app_user.role == ROLE_ADMIN)
+        await answer_activity_callback(callback, message, show_alert=not ok)
         if ok and notif:
             fresh = get_notification(db, notification_id)
             if fresh and callback.message:
@@ -1207,7 +1221,6 @@ async def on_check(callback: CallbackQuery, bot: Bot):
                 db.refresh(fresh)
             if fresh:
                 await edit_saved_notification_message(bot, fresh)
-    await callback.answer(message, show_alert=not ok)
 
 
 async def main():
